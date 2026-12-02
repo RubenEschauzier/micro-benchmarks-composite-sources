@@ -17,9 +17,13 @@ The measured gains also came mostly from earlier answers rather than from saved 
 | **pattern-only** | traversal + every triple pattern delegated to the pod's endpoint | everywhere: the baseline |
 | **derived full** | traversal + composite sources (stars and chains of 2, star-first), whole composites | micro-benchmarks |
 | **derived full + extended blocks** | as derived full, with extended blocks | micro-benchmark B3 only |
+| **derived full + bound composites** | as derived full, with bound composites (no extended blocks) | micro-benchmarks B4 and B5 |
+| **… with a rule off** | derived full + bound composites, binding where a rule would request the block whole: trickling seeds (B4b), or more than 500 known values, in batches of 500 or in one request (B4c) | micro-benchmarks B4b and B4c only |
 | **derived full + extended blocks + bound composites** | the final configuration | FedShop axes, if the full instance-0 run of 2026-11-25 confirms it; otherwise derived full |
 
-The micro-benchmarks leave bound composites out: they compare plain composites with pattern-only.
+Every configuration is an engine config: since 2026-12-01 `extendBlocks`, `boundComposites` and the rules of bound
+composites (`boundCompositeBindTrickling`, `boundCompositeMaxKnownValues`, `boundCompositeBatchSize`) are config
+options, and the arms share one engine image and one Dockerfile.
 
 ## Part A: FedShop axes
 
@@ -135,28 +139,29 @@ The share can be checked once at 5% and 50% on one point of B1, to see how much 
 
 ### B1. Data and serving
 
-* **Generator:** a small Python generator that writes the synthetic pods directly, in the output layout of
-  fedshop-discovery: `web/<pod>/*.nq`, each storage root's `.meta` with `pim:Storage` and `void:sparqlEndpoint`,
-  `publishers.json`, the endpoint graph files, `serving.json`, and `workload/qNN/instance_0/plain.sparql`. The
-  existing serving (Solid server, Virtuoso, counting proxy) and runner (`up.sh` and `run_queries_stream.py` from the
-  bound experiment) then work unchanged.
+* **Generator:** `microgen` (in this directory) writes the pods at the level of fedshop-discovery's `publish` step;
+  fedshop-discovery's own steps write the documents, the Virtuoso loads and the serving plan. It runs as the data
+  and workload commands of the jbr experiment (`jbr-experiment-fedshop-discovery-micro`), which serves the points as
+  FedShop is served (Solid server, Virtuoso, counting proxy) and runs them with the FedShop runner.
 * **The generator also writes** the reference answer of every query, and the characterisation: matches per pattern,
   the composite's rows, the relevant share.
 * **Pods:** P pods, each with N star subjects, grouped into documents of a fixed number of subjects (as FedShop's
-  product pages). Every pod has an endpoint; every pod is seeded (no discovery in the micro-benchmarks).
-* **Sizes to calibrate first** (P, N, subjects per document), so that pattern-only takes roughly 10–60 s at the
-  middle point: long enough to measure, short enough for 5 replications.
+  product pages). Every pod has an endpoint. Every pod is seeded, except in B5 (discovery), where one is.
+* **Sizes:** P = 10 pods of N = 10,000 star subjects, 50 per document (1.33M triples at a B2 join point).
+  Calibrated on 2026-12-01: pattern-only takes about 12 s at the middle point (B2 join, σ = 0.01), inside the
+  10–60 s aimed at; derived full about 5 s.
 * **Replications:** 5 measured + 1 warm-up per cell.
 
-### B2. Selectivity: by a constant, and by the join
+### B2. Selectivity: by a constant, by the join, and with an attached join
 
-Two series over the same selectivities σ (star solutions ÷ star subjects), σ ∈ {1, 10⁻¹, 10⁻², 10⁻³}. Arms:
-pattern-only and derived full.
+Three series over the same selectivities σ (star solutions ÷ matches of one star pattern), σ ∈ {1, 10⁻¹, 10⁻², 10⁻³}.
+Arms: pattern-only and derived full.
 
 | series | template | how σ is set | held fixed |
 |---|---|---|---|
 | **constant** | `?s :c <v> . ?s :p1 ?a . ?s :p2 ?b . ?s :p3 ?d` | `<v>` is a value held by σN subjects | `:p1`–`:p3` on 50% of the subjects each, including all those with `<v>` |
 | **join** | `?s :p1 ?a . ?s :p2 ?b . ?s :p3 ?d . ?s :p4 ?e` (no constants) | the overlap of the four predicates: σN subjects have all four, no other subject has all four | each predicate on 50% of the subjects, at every σ |
+| **mixed** | the join series' star `. ?y :w ?e` | as the join series (the same star) | `:p4`'s objects from a shared pool; per pool value one subject with `:w`, in a pod of its own choosing; `:w` matches as many triples as one star pattern |
 
 * **Why two series:** with a constant, one pattern returns few rows on its own, so the adaptive join can start from
   it, and pattern-only's local work stays moderate. With join selectivity no single pattern shows it: pattern-only
@@ -164,10 +169,16 @@ pattern-only and derived full.
 * **Join series, construction:** since every pattern's match count is the same at every point, pattern-only does the
   same work (triples, documents, requests) at every σ, and only the composite's result size changes. The difference
   between the arms is then the join alone.
+* **Mixed series:** a query a composite covers only in part. `?y :w ?e` joins the star on an object (`?e`), so it is no
+  star or chain with it and always goes out as a pattern; the composite answers the star only. Every star solution
+  has exactly one answer, so the answers are those of the join series, and the attached part costs both arms the
+  same at every σ. The difference to the join series is what partial coverage costs the gain.
 * **Expectation:**
   * no gain at σ = 1;
   * the gain grows as σ shrinks, in first and median answers;
-  * clearly larger for the join series than for the constant series at equal σ.
+  * clearly larger for the join series than for the constant series at equal σ;
+  * for the mixed series, the same direction as the join series but smaller: the attached pattern's transfer and
+    join are a floor both arms pay.
 
 ### B3. Hop locality
 
@@ -182,22 +193,102 @@ pattern-only and derived full.
   * the gain is largest at h = 0 and gone at h = 1.
   * FedShop sits at h = 0, which is why this could not be seen there.
 
+### B4. Bound composites: the gain, and what the rules prevent
+
+The query of all three: a one-shot seed bound into the join star. `<C> :w ?e` names n values (C is one subject in
+one pod, so its values settle at once), and the star `?s :p1 ?a . ?s :p2 ?b . ?s :p3 ?d . ?s :p4 ?e` shares `?e` with
+it: with bound composites, every pod's star is asked for those n values instead of whole. Data as the mixed series
+(`:p4`'s objects from a shared pool), with `<C>`'s values drawn from the pool.
+
+**B4a. The gain when it binds.**
+* **Knobs:** n ∈ {1, 10, 100, 500} (all within one request) × the star's σ ∈ {1, 0.1, 0.01}.
+* **Arms:** pattern-only, derived full, derived full + bound composites: binding against whole composites, and both
+  against the baseline.
+* **Expectation:** binding gains most at σ = 1 with small n (the whole star is large, the bound one small). At low σ
+  the whole star is already small and the bound request waits for the seed, so binding may lose; if it does, that is
+  a missing rule (binding only where the whole star is not already small).
+
+**B4b. Rule: a trickling seed is requested whole.**
+* **Query:** `?x :c "target" . ?x :w ?e .` and the star. The constant is an object, so `?x`, and with it `?e`, is a
+  trickling seed: its values keep coming as long as traversal runs. The seed side (the `?x` subjects) lies in
+  documents of pods without an endpoint, D documents in all, so its values arrive at the pace of traversal.
+* **Knob:** D ∈ {1, 10, 100, 1000}: how spread out, and so how late, the seed values come.
+* **Arms:** derived full, derived full + bound composites (the rule on: requested whole), and the same with the rule
+  off (bound as the values come).
+* **Expectation:** with the rule off, requests grow with D (a request per late batch per pod) and traversal is held
+  open; with it on, the cost is that of derived full.
+
+**B4c. Rule: more than 500 known values are requested whole.**
+* **Query:** as B4a, at σ = 1: the whole star is then largest (5,000 rows per pod), binding's best case, so where
+  binding loses here it loses at every σ.
+* **Knob:** n, the values `<C> :w ?e` matches and binding sends: n ∈ {250, 500, 1000, 2000, 5000, 20000, 50000}.
+  250 and 500 are below and at the threshold (every bound arm binds); 50,000 is the whole pool, so binding asks for
+  every value and is pure overhead.
+* **Arms:**
+  * derived full (whole, no binding);
+  * derived full + bound composites as it is (binds up to 500 known values, whole above);
+  * the threshold off, in batches of 500: ⌈n/500⌉ requests per pod, one after the other (binding without the rule,
+    as the engine would do it);
+  * the threshold off, all n values in one request (binding without the rule and without the batch limit).
+* **What it answers:** one request against whole is whether binding n values pays at all: where it starts to lose
+  is where the threshold belongs (more values in one request are cheaper than batches, so this is binding's best
+  version). Batches against one request is what the batch limit costs on its own.
+* **Expectation:** binding many values does not pay even in one request: the bound answer shrinks only as n / 50,000
+  of the whole one while the request grows with n, and the crossing lies near the threshold.
+
+**Left out, on purpose:**
+* the share of the bind values that hit a star solution: a miss adds a value to the same request (no extra request)
+  and returns nothing, so n and σ already span its effect;
+* the number of pods as a binding axis: every value goes to every pod, so the cost grows with n × P, but the axis
+  multiplies the data at every point; A2 scales the federation on FedShop, and B5 varies P with discovery;
+* retry-then-whole and no-seed-then-whole: one is robustness under failures (needing fault injection), the other
+  prevents a hang (a timeout at every point); both are covered by the engine's tests.
+
+### B5. Discovery: pods found from a seed
+
+Every point so far seeds every pod. Here one pod is seeded and the others are found through the query's own links,
+so the composites can only go to a pod once it is found (one of its documents, its storage root, `.meta`, then its
+endpoint).
+
+* **Queries:** the three shapes of the seeded runs: the B2 join star, the B2 mixed star (with the object join), and
+  the B4a bound star.
+* **Links:** through the query, the same for every arm. A linking pod holds, per pod it links to, one `:p4` triple
+  whose object is a subject in a document of that pod, on a subject that is no answer (the answers stay those of the
+  seeded point). `?s :p4 ?e` is a query pattern, so the pattern requests return it, and the engine follows it: links
+  come from pattern answers, not from composite answers, and both arms send the pattern requests.
+* **Knobs:**
+  * the shape of the links: *fan-out* (the seed links to every other pod: 1 hop), *chain* (pod i links to pod i + 1:
+    up to P − 1 hops, each pod found only after the previous one) and *tree* (binary: about log₂ P hops);
+  * the number of pods P ∈ {5, 10, 20} (each pod of the B1 size, so the data grows with P).
+* **Query points:** σ ∈ {1, 0.1, 0.01} for the join and mixed stars; n ∈ {10, 500} × σ ∈ {1, 0.1, 0.01} for the
+  bound star. The full σ and n series stay in B2 and B4a (seeded); B5 asks how discovery changes them, which three σ
+  show.
+* **Arms:** pattern-only and derived full; + derived full + bound composites for the bound star.
+* **Measured besides the usual:** per pod, when it was found and when its composite (or bound request) went out.
+* **Expectation:** discovery delays every arm equally per pod, but a composite then needs one request where
+  pattern-only needs one per pattern, so the gain should hold in fan-out and grow with depth in the chain, where each
+  pod's requests stand between the engine and the next pod. First answers come later with depth for every arm.
+* **Size:** 12 query points × 3 shapes × 3 pod counts = 108 points, 270 runs of (point, arm); roughly 13 hours of VM
+  time at about 7 minutes per point. The full σ and n series instead would be 180 points (about a day).
+
 ### Metrics (every part)
 
 | metric | source |
 |---|---|
-| first, median and last answer, total time, answers, correctness against the reference | runner (FedShop: jbr; micro: `run_queries_stream.py` with the generator's reference) |
+| first, median and last answer, total time, answers, correctness against the reference | runner (jbr, with the generator's reference for the micro-benchmarks) |
 | requests and bytes per kind (document, storage root, SPARQL) | counting proxy |
 | engine CPU time and peak memory | container stats |
-| composite rows, blocks, whole/bound decisions | engine trace (`DERIVED_BOUND_TRACE=1`) |
+| composite rows, blocks, whole/bound decisions | engine trace (`boundCompositeTrace` in the engine config) |
 
 ## Order of work
 
 1. **A1 coverage:** overrides only, on the VM.
 2. **A3 pod size, then A2 federation size:** overrides only (×0.5, ×2 first; ×4 last).
 3. **The micro generator** (B1), calibrated on the middle point of B2.
-4. **B2, join series first, then the constant series.**
+4. **B2, join series first, then the constant series, then the mixed series.**
 5. **B3 hop locality.**
+6. **B4a, then B4c, then B4b** (B4b needs pods without an endpoint, and the rule switches in the engine).
+7. **B5 discovery**, after B2 and B4a, whose seeded points it is compared with.
 
 ## What changed from the 2026-11-19 design
 
