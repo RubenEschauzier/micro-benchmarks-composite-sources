@@ -216,6 +216,60 @@ class Bound(unittest.TestCase):
             build.TEMPLATES["bound"].bind({})
 
 
+class Multiplicity(unittest.TestCase):
+    """σ > 1: r values per star predicate (model.py)."""
+    R2 = model.Sizes(pods=3, subjects=2000, per_document=50, multiplicity=2)
+    R2_LOW = model.Sizes(pods=3, subjects=2000, per_document=50, multiplicity=2, coverage=0.25)
+
+    def test_r1_is_the_default_data(self):
+        for series, kwargs in (("join", {}), ("bound", {"values": 10})):
+            a = make(series, 0.1, **kwargs)
+            b = make(series, 0.1, sizes=model.Sizes(pods=3, subjects=2000, per_document=50, multiplicity=1), **kwargs)
+            self.assertEqual([d.triples for d in a["pods_data"]], [d.triples for d in b["pods_data"]])
+            self.assertNotIn("multiplicity", a["params"])
+
+    def test_join_solutions_are_sigma_times_the_matches(self):
+        for sigma in (2, 4, 8):
+            p = make("join", sigma, sizes=self.R2_LOW)
+            m, k = self.R2_LOW.counts(sigma)
+            triples = [t for d in p["pods_data"] for t in d.triples]
+            for name in ("p1", "p2", "p3", "p4"):
+                # m * r: the same matches per pattern as the σ <= 1 points at coverage 0.5
+                self.assertEqual(sum(t[1] == build.v(name) for t in triples), m * 2 * 3)
+                self.assertEqual(m * 2, SIZES.counts(1)[0])
+            rows = answers(p)
+            self.assertEqual(len(rows), k * 16 * 3)
+            self.assertEqual(len(rows), p["expected_answers"])
+            self.assertEqual(len(rows), sigma * m * 2 * 3)
+            self.assertEqual(p["name"], f"b2-join-{sigma:g}-r2")
+
+    def test_bound_rows_are_n_times_sigma(self):
+        for n, sigma in ((100, 2), (100, 4), (40, 8)):
+            p = make("bound", sigma, sizes=self.R2, values=n)
+            self.assertEqual(p["params"]["hits"], n * sigma // 8)
+            self.assertEqual(len(answers(p)), n * sigma)
+            self.assertEqual(p["expected_answers"], n * sigma)
+            # :p4 keeps one pool value per triple, :p1-:p3 have r = 2
+            triples = [t for d in p["pods_data"] for t in d.triples]
+            by = by_subject(triples)
+            star = [s for s, ps in by.items() if build.v("p4") in ps and len(ps.get(build.v("p1"), [])) > 0]
+            self.assertTrue(all(len(by[s][build.v("p4")]) == 1 for s in star))
+            self.assertTrue(all(len(by[s][build.v("p1")]) == 2 for s in star))
+
+    def test_trickle_rows_are_n_times_sigma(self):
+        p = make("trickle", 4, sizes=self.R2, values=50, seed_documents=5)
+        self.assertEqual(len(answers(p)), 200)
+
+    def test_only_join_and_b4(self):
+        for series, kwargs in (("constant", {}), ("mixed", {}), ("hop", {"hop_share": 0.5})):
+            with self.assertRaisesRegex(ValueError, "multiplicity is for"):
+                make(series, 8, sizes=self.R2, **kwargs)
+
+    def test_k_must_be_whole(self):
+        with self.assertRaises(ValueError):
+            self.R2_LOW.counts(1)     # 500 / 8
+
+
 class Trickle(unittest.TestCase):
     """B4b: the seed side in pods without an endpoint, spread over D documents."""
 
@@ -291,8 +345,16 @@ class Plan(unittest.TestCase):
         labels = [p["label"] for p in points]
         self.assertEqual(len(labels), len(set(labels)))
         counts = Counter(p["block"] for p in points)
-        self.assertEqual(counts, {"b2": 12, "b3": 5, "b4a": 12, "b4b": 4, "b4c": 7, "b5": 108})
-        self.assertEqual([p["block"] for p in plan.points(["b4c"])], ["b4c"] * 7)
+        self.assertEqual(counts, {"b2": 15, "b3": 5, "b4a": 12, "b4b": 24, "b4c": 13, "b5": 108})
+        self.assertEqual([p["block"] for p in plan.points(["b4c"])], ["b4c"] * 13)
+        # σ > 1 only with multiplicity, and every point's σ, r and coverage give whole m and k at the default sizes
+        for entry in points:
+            args = entry["args"]
+            sigma = float(args[args.index("--sigma") + 1]) if "--sigma" in args else plan.B3_SIGMA
+            r = int(args[args.index("--multiplicity") + 1]) if "--multiplicity" in args else 1
+            coverage = float(args[args.index("--coverage") + 1]) if "--coverage" in args else 0.5
+            self.assertEqual(sigma > 1, r > 1, entry["label"])
+            model.Sizes(multiplicity=r, coverage=coverage).counts(sigma)
 
     def test_every_point_generates_and_records_its_command(self):
         # One point of each kind, small: the plan's arguments parse and the data step records them

@@ -15,6 +15,7 @@ or both at once:
   python -m microgen points [--block b4a]                             # the plan's points and arms, as JSON
 Series of b2: join, constant, mixed (the join series' star with an object-object join attached).
 Sizes: --pods, --subjects, --per-document, --coverage, --relevant-share, ...; defaults in model.Sizes.
+σ > 1 needs --multiplicity (join, b4): e.g. data b2 --series join --sigma 8 --multiplicity 2 --coverage 0.25.
 """
 import argparse
 import json
@@ -30,6 +31,7 @@ HOP_SHARES = plan.HOP_SHARES
 B3_SIGMA = plan.B3_SIGMA
 B4B_VALUES = plan.B4B_VALUES
 DISCOVERABLE = ("join", "mixed", "bound")     # B5: the series whose template has the pattern ?s :p4 ?e
+MULTIPLE = ("join", "bound", "trickle")       # the series with multiplicity (σ > 1): model.Sizes.multiplicity
 
 
 def point(sizes, series, base_url, first_port, sigma=None, hop_share=None, values=None, seed_documents=None,
@@ -40,14 +42,19 @@ def point(sizes, series, base_url, first_port, sigma=None, hop_share=None, value
     from seed pods without an endpoint, in `seed_documents` documents). discovery (B5): links between the pods,
     in one of model.SHAPES; only pod 0 is then seeded."""
     m, k = sizes.counts(sigma)
+    r = sizes.multiplicity
+    if r > 1 and series not in MULTIPLE:
+        raise ValueError(f"multiplicity is for the series {', '.join(MULTIPLE)}, not {series}")
+    suffix = f"-r{r}" if r > 1 else ""
     constants = {}
     bound = None
     if series in ("constant", "join", "mixed"):
         pods = model.mixed(sizes, sigma) if series == "mixed" else model.b2(sizes, series, sigma)
         template = series
-        name = f"b2-{series}-{sigma:g}"
+        name = f"b2-{series}-{sigma:g}{suffix}"
         params = {"sigma": sigma}
-        expected = k * sizes.pods * (sizes.attached_per_value if series == "mixed" else 1)
+        # A join series subject with all four has r values of each: r^4 solutions
+        expected = k * sizes.pods * (sizes.attached_per_value if series == "mixed" else r ** 4)
     elif series == "hop":
         pods = model.b3(sizes, hop_share, sigma)
         template = "hop"
@@ -61,19 +68,22 @@ def point(sizes, series, base_url, first_port, sigma=None, hop_share=None, value
         bound, hits = model.bound_values(sizes, solutions, others, values, sigma)
         template = series
         params = {"sigma": sigma, "values": values, "hits": hits}
-        expected = hits
+        # Every hit has one :p4 triple and r values of :p1-:p3
+        expected = hits * r ** 3
         if series == "bound":
-            name = f"b4-n{values}-s{sigma:g}"
+            name = f"b4-n{values}-s{sigma:g}{suffix}"
             constants = {"C": build.constant_iri(base_url, pods[0].name)}
         else:
             if not seed_documents:
                 raise ValueError("the trickle series needs --seed-documents")
             pods += model.seeders(sizes, bound, seed_documents, seed_pods, seed_per_document, len(pods))
-            name = f"b4-trickle-d{seed_documents}-n{values}-s{sigma:g}"
+            name = f"b4-trickle-d{seed_documents}-n{values}-s{sigma:g}{suffix}"
             params.update({"seedDocuments": seed_documents, "seedPods": seed_pods,
                            "seedPerDocument": seed_per_document})
     else:
         raise ValueError(f"unknown series {series}")
+    if r > 1:
+        params["multiplicity"] = r
     seeded = None
     edges = []
     if discovery:

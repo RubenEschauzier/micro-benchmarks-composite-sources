@@ -31,6 +31,12 @@ m = coverage * subjects and k = σ * m: σ is star solutions / matches of one st
 many solutions as one pattern has matches (delegating it hardly reduces the transfer, it only saves a cheap join);
 at σ = 0.001 one match in a thousand is in a solution.
 
+σ > 1 (the star gives more rows than one pattern has matches) needs multiplicity r > 1: a subject then has r values
+of :p1-:p3 (and of :p4 in the join series; B4's :p4 keeps one pool value per triple), so each of the k subjects
+with all four gives r^3 solutions per :p4 triple, and k = σ * m / r^3. In the join series one pattern then matches
+m * r triples, so σ = 2, 4, 8 at r = 2 run at coverage 0.25 to keep m * r at the σ <= 1 points' m. B4 counts its
+hits the same way: n bound values hit n * σ / r^3 star subjects, which give n * σ rows.
+
 This module decides membership only; noise.py adds the irrelevant triples and write.py the files.
 """
 import random
@@ -56,12 +62,16 @@ class Sizes:
     constant_values: int = 1000    # B2 constant: distinct :c values besides "target"
     attached_values: int = 0       # B2 mixed: the pool of :p4 values; 0 is as many as one star pattern's matches in all pods
     attached_per_value: int = 1    # B2 mixed: attached subjects (:w) per pool value
+    multiplicity: int = 1          # r: values per subject of each star predicate (join and B4: σ > 1); see above
     seed: int = 42
 
     def counts(self, sigma):
-        """m (subjects per star predicate) and k (answering subjects) per pod; both must be whole numbers."""
+        """m (subjects per star predicate) and k (answering subjects) per pod; both must be whole numbers. Each
+        answering subject gives r^3 solutions per :p4 triple, so k = σ * m / r^3."""
+        if self.multiplicity < 1:
+            raise ValueError("multiplicity must be at least 1")
         m = self.coverage * self.subjects
-        k = sigma * m
+        k = sigma * m / self.multiplicity ** 3
         for name, value in (("coverage * subjects", m), ("sigma * coverage * subjects", k)):
             if abs(value - round(value)) > 1e-9:
                 raise ValueError(f"{name} = {value} is not a whole number: change subjects, coverage or sigma")
@@ -225,16 +235,16 @@ def pooled(sizes, sigma):
     return pods, solutions, others
 
 
-def hits_of(values, sigma):
-    """How many of n bound values hit a star solution: n * σ, rounded, and at least one, so that every point
-    has an answer."""
-    return min(values, max(1, round(values * sigma)))
+def hits_of(values, sigma, multiplicity=1):
+    """How many of n bound values hit a star solution: n * σ / r^3 (each hit gives r^3 rows), rounded, and at
+    least one, so that every point has an answer."""
+    return min(values, max(1, round(values * sigma / multiplicity ** 3)))
 
 
 def bound_values(sizes, solutions, others, values, sigma):
     """B4: the n values a seed binds, `hits_of` of them values of star solutions and the rest of other :p4
     triples (they match `?s :p4 ?e` but give no solution). Returns the values, shuffled, and the hits."""
-    hits = hits_of(values, sigma)
+    hits = hits_of(values, sigma, sizes.multiplicity)
     if hits > len(solutions) or values - hits > len(others):
         raise ValueError(f"{values} values with {hits} hits need {hits} solution values (there are "
                          f"{len(solutions)}) and {values - hits} other values (there are {len(others)}): "

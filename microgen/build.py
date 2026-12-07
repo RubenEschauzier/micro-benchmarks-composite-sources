@@ -138,7 +138,9 @@ def relevant_triples(sizes, base, pods, series):
                 elif p == "p4" and s in pod.values:
                     data.triples.append((subject, v("p4"), lit(f"v{pod.values[s]}")))
                 else:
-                    data.triples.append((subject, v(p), lit(f"{p}-{pod.index}-{s}")))
+                    # r values (multiplicity); the first is the literal of r = 1, so r = 1 points are unchanged
+                    data.triples.extend((subject, v(p), lit(f"{p}-{pod.index}-{s}" + (f"-{t}" if t else "")))
+                                        for t in range(sizes.multiplicity))
         for j, _source in enumerate(pod.hops):
             subject = hop_iri(data.storage, j, sizes.per_document)
             data.documents[doc_of(subject)].append(subject)

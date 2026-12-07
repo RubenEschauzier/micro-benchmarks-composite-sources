@@ -50,7 +50,7 @@ python3 -m microgen points --block b4a          # the plan's points and the arms
 python3 -m unittest discover tests              # the invariants below
 ```
 
-**The plan's points** are in `microgen/plan.py`: 148 points (B2 12, B3 5, B4a 12, B4c 7, B4b 4, B5 108), each with
+**The plan's points** are in `microgen/plan.py`: 177 points (B2 15, B3 5, B4a 12, B4c 13, B4b 24, B5 108), each with
 its data arguments, the arms (the jbr experiment's `alg` values) that its block compares, and settings it needs.
 The jbr experiment's driver (`npm run points`) runs them from there.
 
@@ -83,6 +83,13 @@ Every size is an option (`--pods`, `--subjects`, `--per-document`, `--coverage`,
   one pattern has matches: delegating it hardly reduces what is transferred and only saves a cheap join. At
   σ = 0.001 one match in a thousand is in a solution. (The plan's "÷ star subjects" cannot reach 1: with each star
   predicate on 50% of the subjects, at most half of them have all of them.)
+* **σ > 1 needs multiplicity** (`--multiplicity r`, join series and B4; added 2026-12-07). With one value per
+  predicate a subject gives one solution, so the star never has more solutions than one pattern has matches. With r
+  values per star predicate a subject with all of them gives r³ solutions per `:p4` triple (r⁴ in the join series,
+  whose `:p4` has r values too), so k = σ·m/r³. B4's `:p4` keeps one pool value per triple, so a bound value still
+  hits one subject, which gives r³ rows: n values hit n·σ/r³ subjects and give n·σ rows. At r = 1 the data is that
+  of before, byte for byte (only `micro.json` lists `multiplicity` among the sizes). The plan's σ > 1 points use
+  r = 2; B2's run at coverage 0.25, so one pattern matches m·r = 5,000 triples per pod, as at σ ≤ 1.
 * **The constant is a literal** (`?s :c "target"`), not an IRI: traversal follows the IRIs in triples that match a
   pattern, and would fetch an IRI constant. Every other subject has another `:c` value (1,000 of them).
 * **The constant series has the same pods at every σ.** B0 sizes the irrelevant triples from the relevant ones,
@@ -135,4 +142,5 @@ its driver runs every point of `plan.py`. Calibrated on 2026-12-01 (B1): pattern
 middle point.
 
 Generation at the largest points: B4c n = 50,000 takes 22 s and 0.7 GB; B5 mixed at P = 20 (3.3M triples, 350 MB)
-55 s and 1.5 GB.
+55 s and 1.5 GB; B2 join σ = 8 (400,000 answers) 16 s and 0.85 GB; B4b at σ = 2, 4 (r = 2: 2.35M triples, as
+`:p1`–`:p3` have twice the triples and B0 sizes the rest from them) 30 s and 1.0 GB.

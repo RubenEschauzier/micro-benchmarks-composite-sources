@@ -173,8 +173,14 @@ Arms: pattern-only and derived full.
   star or chain with it and always goes out as a pattern; the composite answers the star only. Every star solution
   has exactly one answer, so the answers are those of the join series, and the attached part costs both arms the
   same at every σ. The difference to the join series is what partial coverage costs the gain.
+* **σ > 1 (join series, added 2026-12-07):** σ ∈ {2, 4, 8}, where the star gives more rows than one pattern has
+  matches, so the composite transfers more than one pattern would. A subject then has r = 2 values of each star
+  predicate, and each of the k subjects with all four gives r⁴ = 16 solutions: σ = k·r³/m. Coverage is 0.25 at these
+  points, so one pattern matches m·r = 5,000 triples per pod, as at σ ≤ 1: pattern-only fetches the same at every σ,
+  and the answers are 100,000, 200,000 and 400,000.
 * **Expectation:**
   * no gain at σ = 1;
+  * a loss above σ = 1, growing with σ: the composite transfers more rows than pattern-only fetches triples;
   * the gain grows as σ shrinks, in first and median answers;
   * clearly larger for the join series than for the constant series at equal σ;
   * for the mixed series, the same direction as the join series but smaller: the attached pattern's transfer and
@@ -212,7 +218,11 @@ it: with bound composites, every pod's star is asked for those n values instead 
 * **Query:** `?x :c "target" . ?x :w ?e .` and the star. The constant is an object, so `?x`, and with it `?e`, is a
   trickling seed: its values keep coming as long as traversal runs. The seed side (the `?x` subjects) lies in
   documents of pods without an endpoint, D documents in all, so its values arrive at the pace of traversal.
-* **Knob:** D ∈ {1, 10, 100, 1000}: how spread out, and so how late, the seed values come.
+* **Knobs (2026-12-07; were n = 100 at σ = 0.1 over D ∈ {1, 10, 100, 1000}):** D ∈ {1, 10, 50, 100, 500, 2000}:
+  how spread out, and so how late, the seed values come; × the star's σ ∈ {0.1, 1, 2, 4}, from a whole star smaller
+  than its seed side's rows to one larger (σ = 2, 4 with r = 2 values of `:p1`–`:p3`, as in B2; `:p4` keeps one pool
+  value per triple). n = 500 values, no more than the threshold, so B4c's rule does not decide; they give n·σ
+  answers. At σ = 0.1 the earlier run showed the rule hardly matters: the whole star is small anyway.
 * **Arms:** derived full, derived full + bound composites (the rule on: requested whole), and the same with the rule
   off (bound as the values come).
 * **Expectation:** with the rule off, requests grow with D (a request per late batch per pod) and traversal is held
@@ -221,12 +231,19 @@ it: with bound composites, every pod's star is asked for those n values instead 
 **B4c. Rule: more than 500 known values are requested whole.**
 * **Query:** as B4a, at σ = 1: the whole star is then largest (5,000 rows per pod), binding's best case, so where
   binding loses here it loses at every σ.
-* **Knob:** n, the values `<C> :w ?e` matches and binding sends: n ∈ {250, 500, 1000, 2000, 5000, 20000, 50000}.
-  250 and 500 are below and at the threshold (every bound arm binds); 50,000 is the whole pool, so binding asks for
-  every value and is pure overhead.
+* **Knob:** n, the values `<C> :w ?e` matches and binding sends: n ∈ {250, 500, 1000, 2000, 5000, 10000, 20000,
+  50000} (10,000 added 2026-12-07). 250 and 500 are below and at the threshold (every bound arm binds); 50,000 is the
+  whole pool, so binding asks for every value and is pure overhead.
+* **And at σ = 0.1 (added 2026-12-07):** n ∈ {1000, 2000, 5000, 10000, 20000}, the same arms. With B4a's σ = 0.1
+  points (n ≤ 500) this is an n series at a small whole star, next to the σ = 1 series: how the effect of the seed's
+  size depends on the size of the whole star.
 * **Arms:**
   * derived full (whole, no binding);
-  * derived full + bound composites as it is (binds up to 500 known values, whole above);
+  * derived full + bound composites as it is (binds up to 500 known values, whole above). Since the engine fix of
+    2026-12-07 this also holds for a pod bound before the seed outgrew 500: the seed's values reach the coordinator
+    through the join, so a pod found early was bound with the few values known then and kept binding in batches
+    (the first runs: n = 20,000 sent about 42 batches per pod). It now switches to whole after its request underway,
+    and the whole answer leaves out the rows of the values already answered;
   * the threshold off, in batches of 500: ⌈n/500⌉ requests per pod, one after the other (binding without the rule,
     as the engine would do it).
 * **What it answers:** batches against whole is whether binding n values pays at all: where it starts to lose is
@@ -307,6 +324,16 @@ endpoint).
 | "no pattern-only arm" | reversed | pattern-only is the strongest baseline |
 | CPU model (composites only save join work) | replaced | they also save indexing and memory (store drop), and mostly bring answers earlier |
 | raw-build extraction (`micro instantiate`) | replaced by a direct generator | hop locality and join selectivity need data that varies, not only constants |
+
+### Added 2026-12-07, after the first runs
+
+* B2: σ > 1 (2, 4, 8) in the join series, with multiplicity r = 2 (the generator's `--multiplicity`): the first runs
+  stopped at σ = 1, where a composite has no gain; above it a composite should lose.
+* B4b: n = 500 at σ ∈ {0.1, 1, 2, 4} over D ∈ {1, 10, 50, 100, 500, 2000}, replacing n = 100 at σ = 0.1: at σ = 0.1
+  the whole star was too small for the rule to matter.
+* B4c: n = 10,000 at σ = 1, between 5,000 and 20,000 where binding and whole cross, and an n series at σ = 0.1.
+  B4a's n ≤ 500 fits in one request, so it showed no effect of n; the B4c series (rule off as one arm) does.
+* The bound arm of B4c is rerun on the engine with the switch to whole (above).
 
 Still open from the old design: the `constantCount` tie-break in `ActorDerivedResourceProposeStars.ts` is still
 always 1 (operator precedence); fix it before the runs.
