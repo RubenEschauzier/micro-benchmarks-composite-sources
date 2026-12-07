@@ -18,7 +18,7 @@ The measured gains also came mostly from earlier answers rather than from saved 
 | **derived full** | traversal + composite sources (stars and chains of 2, star-first), whole composites | micro-benchmarks |
 | **derived full + extended blocks** | as derived full, with extended blocks | micro-benchmark B3 only |
 | **derived full + bound composites** | as derived full, with bound composites (no extended blocks) | micro-benchmarks B4 and B5 |
-| **… with a rule off** | derived full + bound composites, binding where a rule would request the block whole: trickling seeds (B4b), or more than 500 known values, in batches of 500 or in one request (B4c) | micro-benchmarks B4b and B4c only |
+| **… with a rule off** | derived full + bound composites, binding where a rule would request the block whole: trickling seeds (B4b), or more than 500 known values, in batches of 500 (B4c) | micro-benchmarks B4b and B4c only |
 | **derived full + extended blocks + bound composites** | the final configuration | FedShop axes, if the full instance-0 run of 2026-11-25 confirms it; otherwise derived full |
 
 Every configuration is an engine config: since 2026-12-01 `extendBlocks`, `boundComposites` and the rules of bound
@@ -228,13 +228,15 @@ it: with bound composites, every pod's star is asked for those n values instead 
   * derived full (whole, no binding);
   * derived full + bound composites as it is (binds up to 500 known values, whole above);
   * the threshold off, in batches of 500: ⌈n/500⌉ requests per pod, one after the other (binding without the rule,
-    as the engine would do it);
-  * the threshold off, all n values in one request (binding without the rule and without the batch limit).
-* **What it answers:** one request against whole is whether binding n values pays at all: where it starts to lose
-  is where the threshold belongs (more values in one request are cheaper than batches, so this is binding's best
-  version). Batches against one request is what the batch limit costs on its own.
-* **Expectation:** binding many values does not pay even in one request: the bound answer shrinks only as n / 50,000
-  of the whole one while the request grows with n, and the crossing lies near the threshold.
+    as the engine would do it).
+* **What it answers:** batches against whole is whether binding n values pays at all: where it starts to lose is
+  where the threshold belongs.
+* **Expectation:** binding many values does not pay: the bound answer shrinks only as n / 50,000 of the whole one
+  while the requests grow with n, and the crossing lies near the threshold.
+* **Not measured: all n values in one request.** The batch limit of 500 stays on in every arm. Above a few thousand
+  values one request mostly measures the endpoint's limits, not binding: Virtuoso rejects it (SP030, too many
+  arguments), and in a smoke run at n = 5,000 one request failed in 1 of 5 executions and took 31.2 s against
+  17.3 s for batches of 500, which never failed. 500 is below that limit at every n run so far.
 
 **Left out, on purpose:**
 * the share of the bind values that hit a star solution: a miss adds a value to the same request (no extra request)

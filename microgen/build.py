@@ -35,8 +35,18 @@ def v(name):
 
 @dataclass
 class Template:
-    patterns: list           # (s, p, o) with ?variables and N-Triples terms
+    patterns: list           # (s, p, o) with ?variables, N-Triples terms and $constants (bind)
     select: list             # variable names, without ?
+
+    def bind(self, constants):
+        """The template with its $constants replaced by N-Triples terms (B4's $C is an IRI of the point's data)."""
+        def term(t):
+            if not t.startswith("$"):
+                return t
+            if t[1:] not in constants:
+                raise ValueError(f"the template needs the constant {t}, the point has {sorted(constants)}")
+            return constants[t[1:]]
+        return Template([tuple(term(t) for t in pattern) for pattern in self.patterns], self.select)
 
     def sparql(self):
         def term(t):
@@ -58,6 +68,11 @@ TEMPLATES = {
                        ("?y", v("w"), "?e")], ["s", "a", "b", "d", "e", "y"]),
     "hop": Template([("?o", v("p1"), "?a"), ("?o", v("p2"), "?b"), ("?o", v("ref"), "?l"), ("?l", v("q"), "?x")],
                     ["o", "a", "b", "l", "x"]),
+    "bound": Template([("$C", v("w"), "?e"), ("?s", v("p1"), "?a"), ("?s", v("p2"), "?b"), ("?s", v("p3"), "?d"),
+                       ("?s", v("p4"), "?e")], ["s", "a", "b", "d", "e"]),
+    "trickle": Template([("?x", v("c"), lit(TARGET)), ("?x", v("w"), "?e"), ("?s", v("p1"), "?a"),
+                         ("?s", v("p2"), "?b"), ("?s", v("p3"), "?d"), ("?s", v("p4"), "?e")],
+                        ["x", "s", "a", "b", "d", "e"]),
 }
 
 
@@ -71,6 +86,7 @@ class PodData:
     relevant: int = 0
     noise: int = 0
     extra_subjects: int = 0
+    service: bool = True     # whether the pod has an endpoint
 
 
 def doc_of(subject):
@@ -89,13 +105,27 @@ def attached_iri(storage, j, per_document):
     return iri(f"{storage}w{j // per_document}#y{j}")
 
 
+def seed_iri(storage, document, j):
+    return iri(f"{storage}x{document}#x{j}")
+
+
+def link_iri(storage, t):
+    # In the pod's first star document: no document of its own
+    return iri(f"{storage}d0#k{t}")
+
+
+def constant_iri(base, pod):
+    """B4: the one-shot seed subject C, in a document of its own in its pod."""
+    return iri(f"{base}{pod}/seed#C")
+
+
 def relevant_triples(sizes, base, pods, series):
     """Per pod: the star subjects' (and hops' and attached subjects') triples the series gives them, with one rdf:type per subject."""
     out = []
     storages = [f"{base}{pod.name}/" for pod in pods]
     for pod in pods:
-        data = PodData(pod.name, storages[pod.index])
-        for s in range(sizes.subjects):
+        data = PodData(pod.name, storages[pod.index], service=pod.service)
+        for s in sorted(pod.predicates):
             subject = star_iri(data.storage, s, sizes.per_document)
             data.documents[doc_of(subject)].append(subject)
             data.triples.append((subject, iri(RDF_TYPE), v("Item")))
@@ -119,8 +149,25 @@ def relevant_triples(sizes, base, pods, series):
             data.documents[doc_of(subject)].append(subject)
             data.triples.append((subject, iri(RDF_TYPE), v("Attached")))
             data.triples.append((subject, v("w"), lit(f"v{value}")))
+        for document, j, c, w in pod.seeds:
+            subject = seed_iri(data.storage, document, j)
+            data.documents[doc_of(subject)].append(subject)
+            data.triples.append((subject, iri(RDF_TYPE), v("Seed")))
+            data.triples.append((subject, v("c"), lit(c)))
+            data.triples.append((subject, v("w"), lit(f"v{w}")))
+        for t, target in enumerate(pod.links):
+            subject = link_iri(data.storage, t)
+            data.documents[doc_of(subject)].append(subject)
+            data.triples.append((subject, v("p4"), star_iri(storages[target], 0, sizes.per_document)))
         out.append(data)
     return out
+
+
+def add_constant_subject(data, subject, values):
+    """B4: C's `:w` triples, one per bound value, in C's own document. Added after the irrelevant triples: they
+    are sized for the star alone, so the pods are the same at every n but for C's document."""
+    data.documents[doc_of(subject)].append(subject)
+    data.triples.extend((subject, v("w"), lit(f"v{value}")) for value in values)
 
 
 def matches(pattern, triple):

@@ -34,16 +34,19 @@ def write_data(out, point):
 
     host = urlparse(point["base_url"]).hostname
     publishers = {}
-    for i, data in enumerate(point["pods_data"]):
+    port = point["first_port"]
+    for data in point["pods_data"]:
         lines = sorted(set(data.triples), key=graph_order)
         (data_dir / f"{data.name}.nt").write_text("".join(f"{s} {p} {o} .\n" for s, p, o in lines))
-        port = point["first_port"] + i
         publishers[data.name] = {
-            "kind": "vendor", "known": False, "service": True, "layout": "documents",
+            "kind": "vendor", "known": False, "service": data.service, "layout": "documents",
             "offers": point["sizes"].subjects,
             "storage": data.storage, "file": f"discoverable/shops/{data.name}.nt", "triples": len(lines),
-            "port": port, "endpoint": f"http://{host}:{port}/{data.name}/sparql",
         }
+        # As fedshop-discovery: a pod without an endpoint has no port and is not served by Virtuoso or the proxy
+        if data.service:
+            publishers[data.name].update({"port": port, "endpoint": f"http://{host}:{port}/{data.name}/sparql"})
+            port += 1
     (benchmark / "publishers.json").write_text(json.dumps(publishers, indent=2))
     (benchmark / "placements.nq").write_text("")
     spec = {
@@ -55,6 +58,10 @@ def write_data(out, point):
         "baseUrl": point["base_url"],
         "firstPort": point["first_port"],
         "expectedAnswers": point["expected_answers"],
+        "command": point.get("command"),
+        "constants": point.get("constants") or {},
+        "seeded": point.get("seeded"),
+        "links": point.get("links") or [],
         "pods": [{"pod": d.name, "irrelevantAdded": d.noise, "extraSubjects": d.extra_subjects}
                  for d in point["pods_data"]],
     }

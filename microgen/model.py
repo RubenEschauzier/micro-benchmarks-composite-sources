@@ -17,6 +17,15 @@ product pages), with IRIs <base><pod>/d<doc>#s<i>. The series differ in which st
 - B3 hop locality: `?o :p1 ?a . ?o :p2 ?b . ?o :ref ?l . ?l :q ?x`. :p1, :p2 and :ref as the join series
   (k subjects with all three); every :ref leads to its own hop subject, which has :q. A share h of the hop
   subjects lies in another pod than its ?o, the same share among the answering rows and the others.
+- B4 bound: `<C> :w ?e` and the join series' star, sharing ?e. The star is the join series' at the same σ, with
+  :p4's objects a permutation of a pool of m * pods values (pooled): every value is on exactly one :p4 triple, so
+  a bound value hits at most one star solution. C (one subject in pod 0) has n of the values, of which exactly
+  `hits` are values of star solutions (bound_values).
+- B4b trickling: `?x :c "target" . ?x :w ?e` and the same star. The ?x subjects lie in pods without an endpoint
+  (seeders), spread over D documents, so their values come at the pace of traversal.
+- B5 discovery: any of join, mixed and bound with links between the pods (links): a linking pod holds, per pod
+  it links to, a subject with only `:p4 <a subject of that pod>`, so the pattern `?s :p4 ?e` returns the link and
+  the subject is no answer. Only pod 0 is seeded.
 
 m = coverage * subjects and k = σ * m: σ is star solutions / matches of one star pattern. At σ = 1 the star has as
 many solutions as one pattern has matches (delegating it hardly reduces the transfer, it only saves a cheap join);
@@ -31,6 +40,7 @@ VOCAB = "http://micro.invalid/vocab#"       # .invalid never resolves (RFC 2606)
 NOISE = "http://micro.invalid/noise#"
 RDF_TYPE = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
 TARGET = "target"
+SHAPES = ("fan-out", "chain", "tree")   # B5: how the pods link to each other
 
 
 @dataclass
@@ -74,8 +84,11 @@ class Pod:
     constant: dict = field(default_factory=dict)       # B2 constant: subject index -> :c value
     refs: dict = field(default_factory=dict)           # B3: subject index -> (pod index, hop index)
     hops: list = field(default_factory=list)           # B3: hop subjects of this pod, by hop index (their :ref source)
-    values: dict = field(default_factory=dict)         # B2 mixed: subject index -> pool value of its :p4
+    values: dict = field(default_factory=dict)         # B2 mixed, B4: subject index -> pool value of its :p4
     attached: list = field(default_factory=list)       # B2 mixed: the pool value of every attached subject of this pod
+    service: bool = True                               # whether the pod has an endpoint (B4b's seeders have none)
+    seeds: list = field(default_factory=list)          # B4b: (document, subject index, :c value, :w pool value)
+    links: list = field(default_factory=list)          # B5: the pod indices this pod links to
 
 
 def membership(rng, n, m, k, count, exclusive):
@@ -193,3 +206,97 @@ def b3(sizes, hop_share, sigma):
                 pods[target].hops.append((pod.index, s))
                 pod.refs[s] = (target, hop)
     return pods
+
+
+def pooled(sizes, sigma):
+    """B4: the join series' star at σ, with :p4's objects a permutation of the pool (m * pods values), so every
+    value is on exactly one :p4 triple. Returns the pods, the values of star solutions and the other values."""
+    pods = b2(sizes, "join", sigma)
+    m, _ = sizes.counts(sigma)
+    order = list(range(m * sizes.pods))
+    random.Random(f"{sizes.seed}|pooled|values").shuffle(order)
+    values = iter(order)
+    solutions, others = [], []
+    for pod in pods:
+        for s in sorted(pod.predicates):
+            if "p4" in pod.predicates[s]:
+                pod.values[s] = next(values)
+                (solutions if pod.predicates[s] == {"p1", "p2", "p3", "p4"} else others).append(pod.values[s])
+    return pods, solutions, others
+
+
+def hits_of(values, sigma):
+    """How many of n bound values hit a star solution: n * σ, rounded, and at least one, so that every point
+    has an answer."""
+    return min(values, max(1, round(values * sigma)))
+
+
+def bound_values(sizes, solutions, others, values, sigma):
+    """B4: the n values a seed binds, `hits_of` of them values of star solutions and the rest of other :p4
+    triples (they match `?s :p4 ?e` but give no solution). Returns the values, shuffled, and the hits."""
+    hits = hits_of(values, sigma)
+    if hits > len(solutions) or values - hits > len(others):
+        raise ValueError(f"{values} values with {hits} hits need {hits} solution values (there are "
+                         f"{len(solutions)}) and {values - hits} other values (there are {len(others)}): "
+                         "lower the values or change sigma")
+    rng = random.Random(f"{sizes.seed}|bound|{values}|{sigma}")
+    chosen = rng.sample(solutions, hits) + rng.sample(others, values - hits)
+    rng.shuffle(chosen)
+    return chosen, hits
+
+
+def seeders(sizes, values, documents, count, per_document, first_index):
+    """B4b: `count` pods without an endpoint holding the seed side in `documents` documents in all (document d in
+    seeder d mod count). Seed value t's subject (:c "target", :w value t) is in document t mod documents; every
+    document is filled up to `per_document` subjects with other :c values and random pool :w values, which
+    give no answer. More documents than values leave documents with fillers only: traversal fetches them, and
+    the trickling seed stays open until it has."""
+    if documents < 1 or count < 1 or per_document < 1:
+        raise ValueError("seed documents, seed pods and seed subjects per document must be at least 1")
+    if count > documents:
+        raise ValueError(f"{count} seed pods need at least as many documents, not {documents}")
+    rng = random.Random(f"{sizes.seed}|seeders|{documents}|{count}")
+    pool = sizes.coverage * sizes.subjects * sizes.pods
+    pods = [Pod(f"seeder{i}", first_index + i, service=False) for i in range(count)]
+    targets = [[] for _ in range(documents)]
+    for t, value in enumerate(values):
+        targets[t % documents].append(value)
+    next_subject = [0] * count
+    for d in range(documents):
+        pod = pods[d % count]
+        rows = [(TARGET, value) for value in targets[d]]
+        rows += [(f"c{rng.randrange(1, sizes.constant_values + 1)}", rng.randrange(round(pool)))
+                 for _ in range(per_document - len(rows))]
+        for c, w in rows:
+            pod.seeds.append((d // count, next_subject[pod.index - first_index], c, w))
+            next_subject[pod.index - first_index] += 1
+    return pods
+
+
+def links(pods, shape):
+    """B5: (from, to) pod indices, so that pod 0 leads to every other pod: fan-out (0 links to every pod), chain
+    (i to i + 1) or tree (binary: i to 2i + 1 and 2i + 2)."""
+    if shape == "fan-out":
+        return [(0, j) for j in range(1, pods)]
+    if shape == "chain":
+        return [(i, i + 1) for i in range(pods - 1)]
+    if shape == "tree":
+        return [((j - 1) // 2, j) for j in range(1, pods)]
+    raise ValueError(f"shape must be one of {', '.join(SHAPES)}, not {shape}")
+
+
+def depths(pods, edges):
+    """Hops from pod 0 to every pod over the links."""
+    depth = {0: 0}
+    frontier = [0]
+    while frontier:
+        nxt = []
+        for a in frontier:
+            for x, b in edges:
+                if x == a and b not in depth:
+                    depth[b] = depth[a] + 1
+                    nxt.append(b)
+        frontier = nxt
+    if len(depth) != pods:
+        raise ValueError(f"the links reach {len(depth)} of {pods} pods")
+    return [depth[i] for i in range(pods)]

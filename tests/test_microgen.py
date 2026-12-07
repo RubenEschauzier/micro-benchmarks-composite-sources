@@ -8,7 +8,7 @@ import unittest
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from microgen import build, model, workload, write
+from microgen import build, model, plan, workload, write
 from microgen.__main__ import main, point
 from microgen.build import doc_of, matches_any
 
@@ -16,12 +16,12 @@ SIZES = model.Sizes(pods=3, subjects=2000, per_document=50)
 BASE = "http://fedshop-proxy:3000/"
 
 
-def make(series, sigma=None, hop_share=None, sizes=SIZES):
-    return point(sizes, series, BASE, 34300, sigma=sigma, hop_share=hop_share)
+def make(series, sigma=None, hop_share=None, sizes=SIZES, **kwargs):
+    return point(sizes, series, BASE, 34300, sigma=sigma, hop_share=hop_share, **kwargs)
 
 
 def template(p):
-    return build.TEMPLATES[p["template"]]
+    return build.TEMPLATES[p["template"]].bind(p["constants"])
 
 
 def answers(p):
@@ -175,6 +175,141 @@ class IrrelevantData(unittest.TestCase):
         p = make("join", 0.1)
         noise = [t for d in p["pods_data"] for t in d.triples if t[1].startswith(f"<{model.NOISE}")]
         self.assertFalse(any(matches_any(template(p), t) for t in noise))
+
+
+class Bound(unittest.TestCase):
+    """B4a, B4c: <C> :w ?e bound into the join series' star, with :p4's values a permutation of the pool."""
+
+    def test_the_star_is_the_join_series_star_with_distinct_values(self):
+        pods, solutions, others = model.pooled(SIZES, 0.1)
+        join = model.b2(SIZES, "join", 0.1)
+        self.assertEqual([p.predicates for p in pods], [p.predicates for p in join])
+        values = [v for pod in pods for v in pod.values.values()]
+        m, k = SIZES.counts(0.1)
+        self.assertEqual(sorted(values), list(range(m * SIZES.pods)))
+        self.assertEqual((len(solutions), len(others)), (k * SIZES.pods, (m - k) * SIZES.pods))
+
+    def test_answers_are_the_hits(self):
+        for n, sigma in ((1, 0.01), (10, 0.01), (100, 0.1), (500, 1)):
+            p = make("bound", sigma, values=n)
+            hits = model.hits_of(n, sigma)
+            self.assertEqual(p["params"]["hits"], hits)
+            self.assertEqual(len(answers(p)), hits, (n, sigma))
+            c = [t for t in p["pods_data"][0].triples if t[0] == p["constants"]["C"]]
+            self.assertEqual(len({o for _, _, o in c}), n)
+
+    def test_only_c_changes_with_n(self):
+        a, b = make("bound", 0.1, values=10), make("bound", 0.1, values=100)
+        C = a["constants"]["C"]
+        for x, y in zip(a["pods_data"], b["pods_data"]):
+            self.assertEqual([t for t in x.triples if t[0] != C], [t for t in y.triples if t[0] != C])
+
+    def test_too_many_values_are_refused(self):
+        m, _ = SIZES.counts(1)
+        with self.assertRaises(ValueError):
+            make("bound", 1, values=m * SIZES.pods + 1)
+
+    def test_the_query_names_c(self):
+        p = make("bound", 0.1, values=10)
+        self.assertIn(p["constants"]["C"], template(p).sparql())
+        with self.assertRaises(ValueError):
+            build.TEMPLATES["bound"].bind({})
+
+
+class Trickle(unittest.TestCase):
+    """B4b: the seed side in pods without an endpoint, spread over D documents."""
+
+    def test_seed_side(self):
+        for documents, pods in ((1, 1), (10, 1), (50, 2)):
+            p = make("trickle", 0.1, values=30, seed_documents=documents, seed_pods=pods)
+            seeders = [d for d in p["pods_data"] if not d.service]
+            self.assertEqual(len(seeders), pods)
+            self.assertEqual(sum(len(d.documents) for d in seeders), documents)
+            self.assertEqual(len(answers(p)), model.hits_of(30, 0.1))
+            targets = [t for d in seeders for t in d.triples if t[1] == build.v("c") and t[2] == build.lit(model.TARGET)]
+            self.assertEqual(len(targets), 30)
+            self.assertEqual(len({doc_of(t[0]) for t in targets}), min(30, documents))
+
+    def test_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            write.write_data(tmp, make("trickle", 0.1, values=30, seed_documents=10))
+            c = workload.generate(tmp)
+            b = Path(tmp) / "benchmark"
+            publishers = json.loads((b / "publishers.json").read_text())
+            seeder = publishers["seeder0"]
+            self.assertFalse(seeder["service"])
+            self.assertNotIn("endpoint", seeder)
+            ports = [i["port"] for i in publishers.values() if i["service"]]
+            self.assertEqual(ports, list(range(34300, 34300 + SIZES.pods)))
+            seeds = (b / "workload/q01/instance_0/seeds.txt").read_text().split()
+            self.assertEqual(seeds, [i["storage"] for i in publishers.values()])
+            self.assertEqual(c["answers"], model.hits_of(30, 0.1))
+
+
+class Discovery(unittest.TestCase):
+    """B5: links through ?s :p4 ?e from pod 0 to every pod, and only pod 0 seeded."""
+
+    def test_shapes(self):
+        self.assertEqual(model.depths(5, model.links(5, "fan-out")), [0, 1, 1, 1, 1])
+        self.assertEqual(model.depths(5, model.links(5, "chain")), [0, 1, 2, 3, 4])
+        self.assertEqual(model.depths(7, model.links(7, "tree")), [0, 1, 1, 2, 2, 2, 2])
+        for shape in model.SHAPES:
+            self.assertEqual(len(model.links(20, shape)), 19)
+
+    def test_answers_stay_those_of_the_seeded_point(self):
+        sizes = model.Sizes(pods=5, subjects=2000, per_document=50)
+        for series, kwargs in (("join", {}), ("mixed", {}), ("bound", {"values": 10})):
+            seeded = make(series, 0.1, sizes=sizes, **kwargs)
+            for shape in model.SHAPES:
+                p = make(series, 0.1, sizes=sizes, discovery=shape, **kwargs)
+                self.assertEqual(answers(p), answers(seeded), (series, shape))
+                self.assertEqual(p["seeded"], ["vendor0"])
+                edges = model.links(5, shape)
+                triples = [t for d in p["pods_data"] for t in d.triples]
+                links = [(s, o) for s, pr, o in triples if pr == build.v("p4") and o.startswith("<")]
+                self.assertEqual(len(links), len(edges))
+                for (a, b), (s, o) in zip(sorted(edges), sorted(links)):
+                    self.assertEqual((s.split("/")[3], o.split("/")[3]), (f"vendor{a}", f"vendor{b}"))
+
+    def test_only_series_with_p4(self):
+        for series, kwargs in (("constant", {"sigma": 0.1}), ("hop", {"sigma": 0.1, "hop_share": 0})):
+            with self.assertRaises(ValueError):
+                make(series, discovery="chain", **kwargs)
+
+    def test_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            write.write_data(tmp, make("join", 0.1, discovery="chain"))
+            c = workload.generate(tmp)
+            seeds = (Path(tmp) / "benchmark/workload/q01/instance_0/seeds.txt").read_text().split()
+            self.assertEqual(seeds, [f"{BASE}vendor0/"])
+            self.assertEqual(c["discovery"]["depth"], {"vendor0": 0, "vendor1": 1, "vendor2": 2})
+
+
+class Plan(unittest.TestCase):
+    def test_points(self):
+        points = plan.points()
+        labels = [p["label"] for p in points]
+        self.assertEqual(len(labels), len(set(labels)))
+        counts = Counter(p["block"] for p in points)
+        self.assertEqual(counts, {"b2": 12, "b3": 5, "b4a": 12, "b4b": 4, "b4c": 7, "b5": 108})
+        self.assertEqual([p["block"] for p in plan.points(["b4c"])], ["b4c"] * 7)
+
+    def test_every_point_generates_and_records_its_command(self):
+        # One point of each kind, small: the plan's arguments parse and the data step records them
+        small = ["--subjects", "2000"]
+        seen = set()
+        with tempfile.TemporaryDirectory() as tmp:
+            for entry in plan.points():
+                kind = (entry["block"], entry["args"][0])
+                if kind in seen or "50000" in entry["args"]:
+                    continue
+                seen.add(kind)
+                args = entry["args"] + (small if "--pods" in entry["args"] else small + ["--pods", "3"])
+                out = Path(tmp) / entry["label"]
+                main(["data", *args, "--out", str(out)])
+                spec = json.loads((out / "benchmark" / workload.POINT).read_text())
+                self.assertEqual(spec["command"], args)
+                main(["workload", "--out", str(out)])
 
 
 class Answers(unittest.TestCase):

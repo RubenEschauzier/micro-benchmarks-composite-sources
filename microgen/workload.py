@@ -11,6 +11,7 @@ from collections import Counter
 from pathlib import Path
 
 from .build import TEMPLATES, bgp_answers, doc_of, matches, matches_any
+from .model import depths
 
 POINT = "micro-point.json"
 
@@ -36,7 +37,7 @@ def generate(out, template_name=None):
     spec = json.loads((benchmark / POINT).read_text())
     publishers = json.loads((benchmark / "publishers.json").read_text())
     template_name = template_name or spec["template"]
-    template = TEMPLATES[template_name]
+    template = TEMPLATES[template_name].bind(spec.get("constants", {}))
 
     pods = {name: read_triples(benchmark / "data" / info["file"]) for name, info in publishers.items()}
     answers = bgp_answers(template, [t for triples in pods.values() for t in triples])
@@ -54,8 +55,11 @@ def generate(out, template_name=None):
             writer = csv.writer(f)
             writer.writerow(template.select)
             writer.writerows(answers)
-    # Every pod is seeded: the engine starts at every storage root, nothing is discovered
-    (instance / "seeds.txt").write_text("".join(f"{info['storage']}\n" for info in publishers.values()))
+    # Every pod is seeded (the engine starts at every storage root, nothing is discovered), but in B5, where only
+    # the pods in `seeded` are and the others are found through the links. The engine also starts at the
+    # documents of the query's own IRIs (B4's C).
+    seeded = spec.get("seeded") or list(publishers)
+    (instance / "seeds.txt").write_text("".join(f"{publishers[name]['storage']}\n" for name in seeded))
 
     characterisation = characterise(spec, template_name, template, publishers, pods, answers)
     (benchmark / "micro.json").write_text(json.dumps(characterisation, indent=2))
@@ -75,6 +79,7 @@ def characterise(spec, template_name, template, publishers, pods, answers):
         docs = Counter(doc_of(t[0]) for t in triples)
         rows.append({
             "pod": name,
+            "service": publishers[name]["service"],
             "triples": len(triples),
             "relevant": relevant,
             "relevantShare": round(relevant / len(triples), 4),
@@ -101,6 +106,16 @@ def characterise(spec, template_name, template, publishers, pods, answers):
         "documents": sum(r["documents"] for r in rows),
         "pods": rows,
     }
+    if spec.get("constants"):
+        out["constants"] = spec["constants"]
+    if spec.get("links"):
+        names = list(publishers)
+        star = [n for n in names if publishers[n]["service"]]
+        out["discovery"] = {
+            "seeded": spec["seeded"],
+            "links": [[names[a], names[b]] for a, b in spec["links"]],
+            "depth": dict(zip(star, depths(len(star), spec["links"]))),
+        }
     if template_name == "hop":
         # The answers' hops into another pod than their ?o, measured on the answers: <base><pod>/...
         crossing = sum(1 for row in answers if row[0].split("/")[3] != row[3].split("/")[3])

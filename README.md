@@ -28,11 +28,15 @@ query) at the level of fedshop-discovery's `publish` step: `benchmark/data/disco
 FedShop runs. Only Python's standard library is used.
 
 It runs in two steps, as the jbr experiment's `dataGenerationCommand` and `workloadGenerationCommand` run them
-(`--out` is jbr's `$GENERATED`; `benchmark/` is written in it):
+(`--out` is jbr's `$GENERATED`; `benchmark/` is written in it). The jbr experiment runs them in the image the
+`Dockerfile` here builds, so rebuild it after changing `microgen`: `docker build -t rubeneschauzier/microgen:dev .`
 
 ```bash
 python3 -m microgen data b2 --series join --sigma 0.01 --out "$GENERATED"     # the pods
 python3 -m microgen data b3 --hop-share 0.25 --out "$GENERATED"
+python3 -m microgen data b4 --values 100 --sigma 0.1 --out "$GENERATED"                        # B4a, B4c
+python3 -m microgen data b4 --values 100 --sigma 0.1 --seed-documents 10 --out "$GENERATED"    # B4b
+python3 -m microgen data b2 --series join --sigma 0.1 --discovery chain --pods 5 --out "$GENERATED"   # B5
 python3 -m microgen workload --out "$GENERATED"                                # the query over them
 ```
 
@@ -41,9 +45,14 @@ or both at once, for local use:
 ```bash
 python3 -m microgen b2 --series join --sigma 0.01 --out points/b2-join-0.01
 python3 -m microgen b3 --hop-share 0.25 --out points/b3-h0.25
-python3 -m microgen suite --out points          # all 17 points: B2 join, constant and mixed x 4 sigmas, B3 x 5 shares
+python3 -m microgen suite --out points          # B2 join, constant and mixed x 4 sigmas, B3 x 5 shares (--block for others)
+python3 -m microgen points --block b4a          # the plan's points and the arms that run them, as JSON
 python3 -m unittest discover tests              # the invariants below
 ```
+
+**The plan's points** are in `microgen/plan.py`: 148 points (B2 12, B3 5, B4a 12, B4c 7, B4b 4, B5 108), each with
+its data arguments, the arms (the jbr experiment's `alg` values) that its block compares, and settings it needs.
+The jbr experiment's driver (`npm run points`) runs them from there.
 
 **The data step** writes the pods, `publishers.json`, `placements.nq` and `micro-point.json`: which point it is and
 what its construction promises (the answers, the irrelevant triples and extra subjects per pod). It removes the
@@ -53,7 +62,8 @@ workload of earlier data in the same directory.
 triples (a small BGP evaluator) and writes `workload/q01/instance_0/`: the query (`plain.sparql`;
 `injected.sparql` is the same), the reference answer (`plain-results.csv`, `results.csv`), and `seeds.txt` (every
 pod's storage root: every pod is seeded and has an endpoint, nothing is discovered). It fails when the files give
-another number of answers than the data step promises. Its `micro.json` is the characterisation, measured on the
+another number of answers than the data step promises. In B5 only pod 0 is in `seeds.txt`; the engine also starts
+at the documents of the query's own IRIs (B4's C). Its `micro.json` is the characterisation, measured on the
 files: matches per pattern, answers, triples, relevant share and documents, per pod and in all, and for B3 the
 share of the answers whose hop leaves its pod. `--template` runs another query on the same data.
 
@@ -90,16 +100,39 @@ Every size is an option (`--pods`, `--subjects`, `--per-document`, `--coverage`,
   subjects add relevant triples, so a mixed point is a quarter larger than a join point (1.67M triples by default).
 * **B3's star** is the join series' with `:p1`, `:p2`, `:ref` at σ = 0.1; every `:ref` leads to its own hop
   subject (with `:q`). Exactly the share h of the answering rows, and of the other refs, cross pods.
+* **B4's star has distinct values.** It is the join series' star at the same σ, but `:p4`'s objects are a
+  permutation of a pool of m × P values (50,000 by default): every value is on exactly one `:p4` triple, so a bound
+  value hits at most one star solution and the answers are exact. (The mixed series draws its values with
+  repeats.) Of C's n values, exactly `max(1, round(n × σ))` are values of star solutions and the rest values of
+  other `:p4` triples: they match `?s :p4 ?e` but give no solution. The plan leaves the hit share out on purpose;
+  this fixes it at σ, with at least one answer so that every point has a first answer (n = 1 and n = 10 at
+  σ = 0.01 have one hit).
+* **C** is `<base>vendor0/seed#C`, in a document of its own in pod 0 (a pod with an endpoint). Its n `:w`
+  triples are added after the irrelevant triples, which are sized for the star alone: the pods are then the same at
+  every n but for C's document, and pod 0's relevant share rises with n (18% over all pods at n = 50,000). The
+  query names C, so the engine starts at C's document as well as at the storage roots.
+* **B4b's seed side** lies in pods without an endpoint (`seeder<i>`, `service: false`: no port, no Virtuoso
+  service, no `void:sparqlEndpoint` in `.meta`), whose storage roots are seeded. Seed value t's subject
+  (`:c "target"`, `:w` its value) is in document t mod D; each document has at least `--seed-per-document`
+  subjects (default 1), filled with subjects of another `:c` value. With the plan's n = 100 (below the 500 known
+  values at which the threshold rule requests whole, so only the trickling rule acts), D = 1, 10, 100 hold the 100
+  seed subjects only, and at D = 1000, 900 documents hold one filler each: traversal must still fetch them before
+  the seed is complete. The star is B4's at σ = 0.1 (10 answers).
+* **B5's links** go through `?s :p4 ?e`: a linking pod holds, per pod it links to, a subject `<pod>d0#k<t>` with
+  only `:p4 <target pod>d0#s0`, in its first star document. That subject has no other star predicate, so it is no
+  answer; the link IRI matches no `:w` value either, so the mixed and bound answers stay those of the seeded point
+  (the tests check this). `?s :p4 ?e` matches P − 1 more triples. Shapes: fan-out (0 → every pod), chain
+  (i → i + 1), tree (i → 2i + 1, 2i + 2). `micro.json` gives each pod's depth.
 * **IRIs:** pods are named and typed as FedShop's shops (`vendor<i>`, kind `vendor`), so fedshop-discovery's later
   steps handle them unchanged. Star subjects are `<base><pod>/d<doc>#s<i>`, hop subjects `<base><pod>/h<doc>#h<j>`,
   extra (never touched) subjects `<doc>#u<j>`. The vocabulary is under `http://micro.invalid/`, which never
   resolves.
 
-### Not done yet
+### Running
 
-* **Running a point** with the jbr experiment (`@rubeneschauzier/jbr-experiment-fedshop-discovery`), which needs
-  two options there: `dataGenerationCommand` (instead of `catalog`, `members` and `publish`) and
-  `workloadGenerationCommand` (instead of `build-workload`, with a wait for Virtuoso's load), and a query's
-  `seeds.txt` added to its sources. Then a jbr experiment for part B (the arms as combinations) and a driver that
-  runs every point.
-* **Calibration** (B1): sizes such that pattern-only takes 10–60 s at the middle point.
+The points run in `jbr-experiment-fedshop-discovery-micro` (next to this directory), with the arms as combinations;
+its driver runs every point of `plan.py`. Calibrated on 2026-12-01 (B1): pattern-only takes about 12 s at B2's
+middle point.
+
+Generation at the largest points: B4c n = 50,000 takes 22 s and 0.7 GB; B5 mixed at P = 20 (3.3M triples, 350 MB)
+55 s and 1.5 GB.
