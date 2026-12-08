@@ -15,7 +15,7 @@ or both at once:
   python -m microgen points [--block b4a]                             # the plan's points and arms, as JSON
 Series of b2: join, constant, mixed (the join series' star with an object-object join attached).
 Sizes: --pods, --subjects, --per-document, --coverage, --relevant-share, ...; defaults in model.Sizes.
-σ > 1 needs --multiplicity (join, b4): e.g. data b2 --series join --sigma 8 --multiplicity 2 --coverage 0.25.
+σ > 1 needs --multiplicity (b2, b4; not b3): e.g. data b2 --series join --sigma 8 --multiplicity 2 --coverage 0.25.
 """
 import argparse
 import json
@@ -31,7 +31,7 @@ HOP_SHARES = plan.HOP_SHARES
 B3_SIGMA = plan.B3_SIGMA
 B4B_VALUES = plan.B4B_VALUES
 DISCOVERABLE = ("join", "mixed", "bound")     # B5: the series whose template has the pattern ?s :p4 ?e
-MULTIPLE = ("join", "bound", "trickle")       # the series with multiplicity (σ > 1): model.Sizes.multiplicity
+MULTIPLE = ("constant", "join", "mixed", "bound", "trickle")       # the series with multiplicity (σ > 1): model.Sizes.multiplicity
 
 
 def point(sizes, series, base_url, first_port, sigma=None, hop_share=None, values=None, seed_documents=None,
@@ -53,8 +53,10 @@ def point(sizes, series, base_url, first_port, sigma=None, hop_share=None, value
         template = series
         name = f"b2-{series}-{sigma:g}{suffix}"
         params = {"sigma": sigma}
-        # A join series subject with all four has r values of each: r^4 solutions
-        expected = k * sizes.pods * (sizes.attached_per_value if series == "mixed" else r ** 4)
+        # A subject with all of the star has r values of each of :p1-:p3 (and of :p4 in the join series, one pool
+        # value in mixed, whose attached subjects multiply the rows): r^4 solutions in join, r^3 in constant and mixed
+        solutions = {"join": r ** 4, "constant": r ** 3, "mixed": r ** 3 * sizes.attached_per_value}[series]
+        expected = k * sizes.pods * solutions
     elif series == "hop":
         pods = model.b3(sizes, hop_share, sigma)
         template = "hop"
@@ -97,8 +99,8 @@ def point(sizes, series, base_url, first_port, sigma=None, hop_share=None, value
         seeded = [pods[0].name]
     query = build.TEMPLATES[template].bind(constants)
     data = build.relevant_triples(sizes, base_url, pods, series)
-    # The constant series keeps its pods at every σ: sized as σ = 1 (m "target" triples instead of k)
-    build.add_noise(sizes, query, data, series, budget_extra=m - k if series == "constant" else 0)
+    # The constant series keeps its pods at every σ: sized as σ = 1 (m * r "target" triples instead of k)
+    build.add_noise(sizes, query, data, series, budget_extra=m * r - k if series == "constant" else 0)
     if series == "bound":
         build.add_constant_subject(data[0], constants["C"], bound)
     return {"name": name, "series": series, "template": template, "params": params, "sizes": sizes,

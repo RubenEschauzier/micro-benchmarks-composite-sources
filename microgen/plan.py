@@ -8,6 +8,8 @@ A point is {"label", "block", "args", "arms", "settings"}:
   each pod was found and when its composite went out).
 
 The points are in the plan's order of work: B2 (join, constant, mixed), B3, B4a, B4c, B4b, B5.
+Added 2026-12-08: B4c at σ = 0.1 now has the same n as at σ = 1 (250, 500, 50,000 added), and B2 constant and
+mixed at σ = 2, 4, 8 as the join series.
 Added 2026-12-07: B2 join at σ = 2, 4, 8; B4c at n = 10,000 and an n series at σ = 0.1; B4b replaced by n = 500 at
 σ = 0.1, 1, 2, 4 over D = 1-2000 documents.
 """
@@ -32,7 +34,7 @@ B4B_SIGMAS = [0.1, 1, 2, 4]
 # (2026-12-07) at σ = 0.1, where the whole star is small: with B4a's σ = 0.1 points (n <= 500) one n series per σ.
 B4C_VALUES = [250, 500, 1000, 2000, 5000, 10000, 20000, 50000]
 B4C_SIGMA = 1
-B4C_LOW_VALUES = [1000, 2000, 5000, 10000, 20000]
+B4C_LOW_VALUES = [250, 500, 1000, 2000, 5000, 10000, 20000, 50000]
 B4C_LOW_SIGMA = 0.1
 B5_SHAPES = ["fan-out", "chain", "tree"]
 B5_PODS = [5, 10, 20]
@@ -79,9 +81,8 @@ def points(blocks=None):
     for series in ("join", "constant", "mixed"):
         for sigma in SIGMAS:
             add("b2", f"b2-{series}-{g(sigma)}", ["b2", "--series", series, "--sigma", g(sigma)])
-        if series == "join":
-            for sigma in B2_HIGH_SIGMAS:
-                add("b2", f"b2-join-{g(sigma)}", ["b2", "--series", "join", "--sigma", g(sigma), *multiplicity(sigma),
+        for sigma in B2_HIGH_SIGMAS:
+            add("b2", f"b2-{series}-{g(sigma)}", ["b2", "--series", series, "--sigma", g(sigma), *multiplicity(sigma),
                                                   "--coverage", g(B2_HIGH_COVERAGE)])
     for h in HOP_SHARES:
         add("b3", f"b3-h{g(h)}", ["b3", "--hop-share", g(h), "--sigma", g(B3_SIGMA)])

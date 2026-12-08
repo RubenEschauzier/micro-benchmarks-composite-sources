@@ -260,10 +260,26 @@ class Multiplicity(unittest.TestCase):
         p = make("trickle", 4, sizes=self.R2, values=50, seed_documents=5)
         self.assertEqual(len(answers(p)), 200)
 
-    def test_only_join_and_b4(self):
-        for series, kwargs in (("constant", {}), ("mixed", {}), ("hop", {"hop_share": 0.5})):
-            with self.assertRaisesRegex(ValueError, "multiplicity is for"):
-                make(series, 8, sizes=self.R2, **kwargs)
+    def test_constant_and_mixed_rows(self):
+        for series, per in (("constant", 8), ("mixed", 8)):
+            for sigma in (2, 4, 8):
+                p = make(series, sigma, sizes=self.R2_LOW)
+                m, k = self.R2_LOW.counts(sigma)
+                rows = answers(p)
+                self.assertEqual(len(rows), p["expected_answers"])
+                self.assertEqual(len(rows), k * 3 * per)      # k subjects per pod, r^3 = 8 rows each (attached 1)
+                self.assertEqual(len(rows), sigma * m * 3)    # σ times the matches of a pattern per pod, in all pods
+                self.assertEqual(p["name"], f"b2-{series}-{sigma:g}-r2")
+
+    def test_constant_sized_as_one_sigma(self):
+        # The same number of triples at every σ, including with r = 2 at coverage 0.25
+        sizes = [sum(len(d.triples) for d in make("constant", s, sizes=self.R2_LOW)["pods_data"]) for s in (2, 4, 8)]
+        self.assertEqual(len(set(sizes)), 1)
+        self.assertEqual(sizes[0], sum(len(d.triples) for d in make("constant", 1)["pods_data"]))
+
+    def test_only_not_hop(self):
+        with self.assertRaisesRegex(ValueError, "multiplicity is for"):
+            make("hop", 8, sizes=self.R2, hop_share=0.5)
 
     def test_k_must_be_whole(self):
         with self.assertRaises(ValueError):
@@ -345,8 +361,8 @@ class Plan(unittest.TestCase):
         labels = [p["label"] for p in points]
         self.assertEqual(len(labels), len(set(labels)))
         counts = Counter(p["block"] for p in points)
-        self.assertEqual(counts, {"b2": 15, "b3": 5, "b4a": 12, "b4b": 24, "b4c": 13, "b5": 108})
-        self.assertEqual([p["block"] for p in plan.points(["b4c"])], ["b4c"] * 13)
+        self.assertEqual(counts, {"b2": 21, "b3": 5, "b4a": 12, "b4b": 24, "b4c": 16, "b5": 108})
+        self.assertEqual([p["block"] for p in plan.points(["b4c"])], ["b4c"] * 16)
         # σ > 1 only with multiplicity, and every point's σ, r and coverage give whole m and k at the default sizes
         for entry in points:
             args = entry["args"]
